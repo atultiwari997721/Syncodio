@@ -23,7 +23,8 @@ const createWindow = () => {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false
     },
     show: false,
     backgroundColor: '#0f172a'
@@ -131,7 +132,7 @@ app.on('ready', () => {
   });
 
   let mainChunkCount = 0;
-  ipcMain.handle('send-audio-chunk', async (event, chunkArrayBuffer) => {
+  ipcMain.on('send-audio-chunk', (event, chunkArrayBuffer) => {
     if (hybridRunning) {
       mainChunkCount++;
       if (mainChunkCount <= 5 || mainChunkCount % 100 === 0) {
@@ -153,7 +154,6 @@ app.on('ready', () => {
 
       audioEngine.writeHybridChunk(buf);
     }
-    return true;
   });
 
   ipcMain.handle('set-volume', async (event, volA, volB) => {

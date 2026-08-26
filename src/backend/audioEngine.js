@@ -399,10 +399,10 @@ class AudioEngine {
     
     if (!this.preBufferFilled) {
       this.preBuffer.push(chunk);
-      if (this.writeCount % 5 === 0 || this.preBuffer.length <= 3) {
-        console.log(`[AudioEngine] Pre-buffering hybrid chunk #${this.writeCount}, size: ${this.preBuffer.length}/3`);
+      if (this.writeCount % 5 === 0 || this.preBuffer.length <= 6) {
+        console.log(`[AudioEngine] Pre-buffering hybrid chunk #${this.writeCount}, size: ${this.preBuffer.length}/6`);
       }
-      if (this.preBuffer.length >= 3) { // 3 chunks = ~70ms safety cushion (reduced from 6)
+      if (this.preBuffer.length >= 6) { // 6 chunks = ~128ms safety cushion to match 120ms target queue size
         this.preBufferFilled = true;
         console.log(`[AudioEngine] Pre-buffer filled. Flushing ${this.preBuffer.length} chunks to output streams...`);
         for (const buf of this.preBuffer) {

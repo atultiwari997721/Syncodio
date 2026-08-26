@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld('api', {
    * @param {ArrayBuffer} arrayBuffer - The raw PCM data
    * @returns {Promise<boolean>} Success status
    */
-  sendAudioChunk: (arrayBuffer) => ipcRenderer.invoke('send-audio-chunk', arrayBuffer),
+  sendAudioChunk: (arrayBuffer) => ipcRenderer.send('send-audio-chunk', arrayBuffer),
 
   /**
    * Updates output volumes for A and B.

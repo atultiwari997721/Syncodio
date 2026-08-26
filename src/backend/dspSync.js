@@ -88,14 +88,61 @@ class DSPSync {
     
     const numFrames = chunk.length / this.bytesPerFrame;
     
-    // Calculate drift: difference in bytes, converted to frames, then milliseconds
-    const diffBytes = queueA - queueB;
-    this.driftFrames = diffBytes / this.bytesPerFrame;
-    this.driftMs = (this.driftFrames / this.sampleRate) * 1000;
+    let adjustA = 0;
+    let adjustB = 0;
+
+    const targetQueueMs = 120; // Target queue level is 120ms (about 5-6 chunks safety cushion)
+    const targetQueueFrames = (targetQueueMs / 1000) * this.sampleRate;
+
+    const queueFramesA = queueA / this.bytesPerFrame;
+    const queueFramesB = queueB / this.bytesPerFrame;
+
+    // Check if both devices are actively writing (have queued data)
+    if (queueA > 0 && queueB > 0) {
+      // Both streams are active: sync relative drift + absolute latency
+      const diffBytes = queueA - queueB;
+      this.driftFrames = diffBytes / this.bytesPerFrame;
+      this.driftMs = (this.driftFrames / this.sampleRate) * 1000;
+      
+      const errorA = queueFramesA - targetQueueFrames;
+      const errorB = queueFramesB - targetQueueFrames;
+      
+      // Dual-sync controller: Common Mode (average queue size) + Differential Mode (drift)
+      // K_abs regulates absolute queue latency, K_rel regulates relative drift
+      const K_abs = 0.05;
+      const K_rel = 0.10;
+      
+      const errorAvg = (errorA + errorB) / 2;
+      const driftFrames = queueFramesA - queueFramesB;
+      
+      adjustA = Math.round(errorAvg * K_abs + (driftFrames / 2) * K_rel);
+      adjustB = Math.round(errorAvg * K_abs - (driftFrames / 2) * K_rel);
+    } else if (queueA > 0) {
+      // Only Device A is active: regulate absolute latency only, zero out relative drift
+      this.driftFrames = 0;
+      this.driftMs = 0;
+      const errorA = queueFramesA - targetQueueFrames;
+      adjustA = Math.round(errorA * 0.12);
+      adjustB = 0;
+    } else if (queueB > 0) {
+      // Only Device B is active: regulate absolute latency only, zero out relative drift
+      this.driftFrames = 0;
+      this.driftMs = 0;
+      const errorB = queueFramesB - targetQueueFrames;
+      adjustA = 0;
+      adjustB = Math.round(errorB * 0.12);
+    } else {
+      // Neither device is active (idle/starting)
+      this.driftFrames = 0;
+      this.driftMs = 0;
+      adjustA = 0;
+      adjustB = 0;
+    }
     
     // Set UI health status based on relative drift and absolute queue latency
     const absDriftMs = Math.abs(this.driftMs);
-    const maxQueueMs = Math.max(queueA, queueB) / this.bytesPerFrame / this.sampleRate * 1000;
+    const activeQueues = [queueA, queueB].filter(q => q > 0);
+    const maxQueueMs = activeQueues.length > 0 ? Math.max(...activeQueues) / this.bytesPerFrame / this.sampleRate * 1000 : 0;
 
     if (absDriftMs < this.driftThresholdMs && maxQueueMs < 250) {
       this.status = 'green';
@@ -105,22 +152,7 @@ class DSPSync {
       this.status = 'red';
     }
 
-    // Unified Proportional (P) controller for absolute queue level and relative drift
-    const targetQueueMs = 120; // Target queue level is 120ms (about 5-6 chunks safety cushion)
-    const targetQueueFrames = (targetQueueMs / 1000) * this.sampleRate;
-
-    const queueFramesA = queueA / this.bytesPerFrame;
-    const queueFramesB = queueB / this.bytesPerFrame;
-
-    // Proportional error relative to target queue size
-    const errorA = queueFramesA - targetQueueFrames;
-    const errorB = queueFramesB - targetQueueFrames;
-
-    // Gain coefficient (0.12 provides faster convergence without oscillation)
-    const adjustA = Math.round(errorA * 0.12);
-    const adjustB = Math.round(errorB * 0.12);
-
-    // Clamp adjustment to 3% max correction to keep pitch shifts completely inaudible
+    // Clamp adjustment to maxCorrectionPercent limit to keep pitch shifts completely inaudible
     const maxCorrectionFrames = Math.floor(numFrames * this.maxCorrectionPercent);
     const clampedA = Math.max(-maxCorrectionFrames, Math.min(maxCorrectionFrames, adjustA));
     const clampedB = Math.max(-maxCorrectionFrames, Math.min(maxCorrectionFrames, adjustB));

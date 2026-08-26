@@ -27,7 +27,7 @@ export default function App() {
   // Web Audio refs for hybrid loopback
   const audioContextRef = useRef(null);
   const mediaStreamRef = useRef(null);
-  const scriptNodeRef = useRef(null);
+  const workletNodeRef = useRef(null);
   const sourceNodeRef = useRef(null);
 
   // Fetch devices on mount
@@ -136,40 +136,60 @@ export default function App() {
           const sourceNode = audioContext.createMediaStreamSource(stream);
           sourceNodeRef.current = sourceNode;
 
-          // Process node to convert floats to Int16
-          const scriptNode = audioContext.createScriptProcessor(1024, 2, 2);
-          scriptNodeRef.current = scriptNode;
-
-          let chunkCount = 0;
-          scriptNode.onaudioprocess = (e) => {
-            const left = e.inputBuffer.getChannelData(0);
-            const right = e.inputBuffer.getChannelData(1);
-            const length = e.inputBuffer.length;
-
-            const pcmBuffer = new Int16Array(length * 2);
-            let hasNonZero = false;
-            for (let i = 0; i < length; i++) {
-              const lVal = Math.max(-1, Math.min(1, left[i]));
-              const rVal = Math.max(-1, Math.min(1, right[i]));
-              
-              if (lVal !== 0 || rVal !== 0) {
-                hasNonZero = true;
+          // Create high-priority real-time AudioWorklet processor
+          const workletCode = `
+            class AudioProcessor extends AudioWorkletProcessor {
+              constructor() {
+                super();
+                this.chunkCount = 0;
               }
-
-              pcmBuffer[i * 2] = lVal < 0 ? lVal * 0x8000 : lVal * 0x7FFF;
-              pcmBuffer[i * 2 + 1] = rVal < 0 ? rVal * 0x8000 : rVal * 0x7FFF;
+              process(inputs, outputs, parameters) {
+                const input = inputs[0];
+                if (input && input[0]) {
+                  const left = input[0];
+                  const right = input[1] || input[0];
+                  const length = left.length;
+                  const pcmBuffer = new Int16Array(length * 2);
+                  let hasNonZero = false;
+                  for (let i = 0; i < length; i++) {
+                    const lVal = Math.max(-1.0, Math.min(1.0, left[i]));
+                    const rVal = Math.max(-1.0, Math.min(1.0, right[i]));
+                    if (lVal !== 0 || rVal !== 0) {
+                      hasNonZero = true;
+                    }
+                    pcmBuffer[i * 2] = lVal < 0 ? lVal * 0x8000 : lVal * 0x7FFF;
+                    pcmBuffer[i * 2 + 1] = rVal < 0 ? rVal * 0x8000 : rVal * 0x7FFF;
+                  }
+                  this.chunkCount++;
+                  this.port.postMessage({
+                    buffer: pcmBuffer.buffer,
+                    chunkCount: this.chunkCount,
+                    hasSound: hasNonZero
+                  }, [pcmBuffer.buffer]);
+                }
+                return true;
+              }
             }
+            registerProcessor('audio-processor', AudioProcessor);
+          `;
+          const blob = new Blob([workletCode], { type: 'application/javascript' });
+          const blobURL = URL.createObjectURL(blob);
+          await audioContext.audioWorklet.addModule(blobURL);
+          URL.revokeObjectURL(blobURL);
 
-            chunkCount++;
+          const workletNode = new AudioWorkletNode(audioContext, 'audio-processor');
+          workletNodeRef.current = workletNode;
+
+          workletNode.port.onmessage = (e) => {
+            const { buffer, chunkCount, hasSound } = e.data;
             if (chunkCount <= 5 || chunkCount % 100 === 0) {
-              console.log(`[Frontend] Processed audio chunk #${chunkCount}, length=${length}, hasSound=${hasNonZero}`);
+              console.log(`[Frontend Worklet] Processed audio chunk #${chunkCount}, hasSound=${hasSound}`);
             }
-
-            // Stream buffer to main process
-            window.api.sendAudioChunk(pcmBuffer.buffer);
+            window.api.sendAudioChunk(buffer);
           };
 
-          sourceNode.connect(scriptNode);
+          sourceNode.connect(workletNode);
+          workletNode.connect(audioContext.destination);
 
           setIsStreaming(true);
           startPolling();
@@ -193,9 +213,9 @@ export default function App() {
 
   const stopHybridCapture = () => {
     try {
-      if (scriptNodeRef.current) {
-        scriptNodeRef.current.disconnect();
-        scriptNodeRef.current = null;
+      if (workletNodeRef.current) {
+        workletNodeRef.current.disconnect();
+        workletNodeRef.current = null;
       }
       if (sourceNodeRef.current) {
         sourceNodeRef.current.disconnect();
